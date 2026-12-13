@@ -200,7 +200,23 @@ function save(){
   try{
     localStorage.setItem(SK,JSON.stringify(DB));
     autoBackup();
-  }catch{}
+    return true;
+  }catch(e){
+    // احتمالاً localStorage پر شده (QuotaExceeded). اول تاریخچه بکاپ‌ها رو خالی کن و دوباره تلاش کن
+    try{
+      localStorage.removeItem(AUTO_BACKUP_HISTORY_KEY);
+      localStorage.removeItem(AUTO_BACKUP_KEY);
+      localStorage.setItem(SK,JSON.stringify(DB));
+      autoBackup();
+      return true;
+    }catch(e2){}
+    console.warn('Save failed (storage full?):', e);
+    if(!window._quotaWarned){
+      window._quotaWarned=true;
+      alert('⚠️ حافظه دستگاه پر شده و ذخیره‌سازی ممکن است ناقص باشد!\nلطفاً از بخش پشتیبان‌گیری یک فایل دانلود کنید، سپس تاریخچه مرورگر/داده‌های قدیمی را پاک کنید.');
+    }
+    return false;
+  }
 }
 
 // پشتیبان خودکار — بعد از هر ثبت، یه نسخه امن جدا ذخیره میشه
@@ -231,7 +247,11 @@ function restoreFromAutoBackup(){
     const snap = JSON.parse(localStorage.getItem(AUTO_BACKUP_KEY));
     if(!snap || !snap.db){ alert('نسخه پشتیبان خودکار یافت نشد'); return; }
     if(!confirm(`بازیابی از آخرین نسخه خودکار (${snap.jdate})؟\nتراکنش‌ها: ${snap.db.tx?.length||0}`)) return;
-    DB = {tx:snap.db.tx||[], inv:snap.db.inv||[], cust:snap.db.cust||[], products:snap.db.products||[]};
+    DB = {
+      tx:snap.db.tx||[], inv:snap.db.inv||[], cust:snap.db.cust||[],
+      products:snap.db.products||[], coinInv:snap.db.coinInv||[],
+      accessoryCatalog:snap.db.accessoryCatalog||[], bankAccounts:snap.db.bankAccounts||[]
+    };
     localStorage.setItem(SK, JSON.stringify(DB));
     alert('بازیابی موفق ✅');
     closeModal(); TAB='dashboard'; showTab();
@@ -508,8 +528,10 @@ function submitTx(){
       if(FORM.type==='buy'&&weightBal) DB.cust[idx].debtGram=(DB.cust[idx].debtGram||0)+weightBal;
       // فروش: اگه کمتر از کل وزن دریافت شده، مابقی به‌صورت بدهی گرمی مشتری ثبت میشه (عدد منفی)
       if(FORM.type==='sell'&&weightBal) DB.cust[idx].debtGram=(DB.cust[idx].debtGram||0)-weightBal;
+      // خدمت: طلا تحویلی از مشتری گرفته میشه → فروشگاه به مشتری بدهی گرمی داره
+      if(FORM.type==='service'&&FORM.paidGram) DB.cust[idx].debtGram=(DB.cust[idx].debtGram||0)+(+FORM.paidGram||0);
     }else{
-      const debtGram=FORM.type==='buy'?weightBal:(FORM.type==='sell'?-weightBal:0);
+      const debtGram=FORM.type==='buy'?weightBal:(FORM.type==='sell'?-weightBal:(FORM.type==='service'?(+FORM.paidGram||0):0));
       DB.cust.push({id:Date.now(),name:FORM.cust,phone:FORM.phone||'',txCount:1,last:today(),
         debtRial:bal,debtGram});
     }
@@ -2067,15 +2089,59 @@ function revertTxEffects(t){
       }
     }
   }
+  // برگردوندن پرداخت
+  else if(t.type==='payment'){
+    // تأثیر موجودی ندارد
+  }
+  // برگردوندن مرجوعی
+  else if(t.type==='return'){
+    const orig = t.refTx ? DB.tx.find(o=>o.id===t.refTx) : null;
+    const isSell = orig ? orig.type==='sell' : false;
+    const isBuy = orig ? orig.type==='buy' : false;
+    const retW = +t.w||0;
+    if(isSell && retW>0){
+      const invIdx = t.itemCode ? DB.inv.findIndex(i=>i.itemCode===t.itemCode) : DB.inv.findIndex(i=>i.item===t.item&&i.karat===t.karat&&!i.itemCode);
+      if(invIdx>=0){
+        const nw = Math.max(0, +DB.inv[invIdx].w - retW);
+        if(nw<=0) DB.inv.splice(invIdx,1);
+        else DB.inv[invIdx].w = nw.toFixed(3);
+      }
+    } else if(isBuy && retW>0){
+      const invIdx = t.itemCode ? DB.inv.findIndex(i=>i.itemCode===t.itemCode) : DB.inv.findIndex(i=>i.item===t.item&&i.karat===t.karat&&!i.itemCode);
+      if(invIdx>=0) DB.inv[invIdx].w = (+DB.inv[invIdx].w + retW).toFixed(3);
+      else if(t.itemCode) DB.inv.push({id:Date.now(), item:t.item, itemCode:t.itemCode, karat:t.karat, w:retW.toFixed(3)});
+    }
+  }
   // برگردوندن مانده مشتری (بدهی ریالی و گرمی)
   if(t.cust){
     const cidx = DB.cust.findIndex(c=>c.name===t.cust);
     if(cidx>=0){
       DB.cust[cidx].debtRial = (DB.cust[cidx].debtRial||0) - (+t.balance||0);
       DB.cust[cidx].txCount = Math.max(0, (DB.cust[cidx].txCount||0) - 1);
-      if(t.type==='service'&&t.paidGram) DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) + (+t.paidGram||0);
+      if(t.type==='service'&&t.paidGram) DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) - (+t.paidGram||0);
       if(t.type==='buy'&&t.weightBal) DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) - (+t.weightBal||0);
       if(t.type==='sell'&&t.weightBal) DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) + (+t.weightBal||0);
+      if(t.type==='payment'){
+        DB.cust[cidx].debtRial = (DB.cust[cidx].debtRial||0) + (+t.paid||0);
+        DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) - (+t.paidGram||0);
+      }
+      if(t.type==='return'){
+        const orig = t.refTx ? DB.tx.find(o=>o.id===t.refTx) : null;
+        const retAmount = +t.total||0;
+        const retW = +t.w||0;
+        if(orig){
+          const isSell = orig.type==='sell', isBuy = orig.type==='buy';
+          if(isSell) DB.cust[cidx].debtRial = (DB.cust[cidx].debtRial||0) + retAmount;
+          if(isBuy) DB.cust[cidx].debtRial = (DB.cust[cidx].debtRial||0) - retAmount;
+          if(retW && orig.weightBal){
+            const origW = +orig.w||0;
+            const ratio = origW>0 ? Math.min(1, retW/origW) : 1;
+            const wbalPortion = (+orig.weightBal||0)*ratio;
+            if(isBuy) DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) + wbalPortion;
+            if(isSell) DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) - wbalPortion;
+          }
+        }
+      }
     }
   }
   // برگردوندن موجودی حساب بانکی (اگه این تراکنش به یه حساب لینک شده بود)
@@ -2175,6 +2241,42 @@ function reapplyTxEffects(t){
     if(!DB.coinInv) DB.coinInv=[];
     const idx = DB.coinInv.findIndex(c=>c.type===t.coinType);
     if(idx>=0) DB.coinInv[idx].qty = Math.max(0, (+DB.coinInv[idx].qty||0) - (+t.qty||0));
+  } else if(t.type==='swap'){
+    if(!DB.coinInv) DB.coinInv=[];
+    if(t.swapMode==='coin'){
+      const gd = t.giveDetail||{}, gtd = t.getDetail||{};
+      const giveIdx = DB.coinInv.findIndex(c=>c.type===gd.coinType);
+      if(giveIdx>=0) DB.coinInv[giveIdx].qty = (+DB.coinInv[giveIdx].qty||0) + (+gd.qty||0);
+      else DB.coinInv.push({type:gd.coinType, qty:+gd.qty||0});
+      const getIdx = DB.coinInv.findIndex(c=>c.type===gtd.coinType);
+      if(getIdx>=0) DB.coinInv[getIdx].qty = Math.max(0, (+DB.coinInv[getIdx].qty||0) - (+gtd.qty||0));
+    } else {
+      const gw = (t.giveDetail||{}).weight || 0;
+      if(gw>0){
+        const meltedIdx = DB.inv.findIndex(i=>i.itemCode==='__MELTED__');
+        if(meltedIdx>=0) DB.inv[meltedIdx].w = (+DB.inv[meltedIdx].w + gw).toFixed(3);
+        else DB.inv.push({id:Date.now(), item:'طلای آبشده (از معاوضه)', itemCode:'__MELTED__', karat:'18', w:gw.toFixed(3)});
+      }
+    }
+  } else if(t.type==='payment'){
+    // تأثیر موجودی ندارد
+  } else if(t.type==='return'){
+    const orig = t.refTx ? DB.tx.find(o=>o.id===t.refTx) : null;
+    const isSell = orig ? orig.type==='sell' : false;
+    const isBuy = orig ? orig.type==='buy' : false;
+    const retW = +t.w||0;
+    if(isSell && retW>0){
+      const invIdx = t.itemCode ? DB.inv.findIndex(i=>i.itemCode===t.itemCode) : DB.inv.findIndex(i=>i.item===t.item&&i.karat===t.karat&&!i.itemCode);
+      if(invIdx>=0) DB.inv[invIdx].w = (+DB.inv[invIdx].w + retW).toFixed(3);
+      else if(t.itemCode) DB.inv.push({id:Date.now(), item:t.item, itemCode:t.itemCode, karat:t.karat, w:retW.toFixed(3)});
+    } else if(isBuy && retW>0){
+      const invIdx = t.itemCode ? DB.inv.findIndex(i=>i.itemCode===t.itemCode) : DB.inv.findIndex(i=>i.item===t.item&&i.karat===t.karat&&!i.itemCode);
+      if(invIdx>=0){
+        const nw = Math.max(0, +DB.inv[invIdx].w - retW);
+        if(nw<=0) DB.inv.splice(invIdx,1);
+        else DB.inv[invIdx].w = nw.toFixed(3);
+      }
+    }
   }
 
   if(t.cust){
@@ -2184,11 +2286,32 @@ function reapplyTxEffects(t){
       DB.cust[cidx].txCount = (DB.cust[cidx].txCount||0)+1;
       DB.cust[cidx].last = today();
       DB.cust[cidx].debtRial = (DB.cust[cidx].debtRial||0) + (+t.balance||0);
-      if(t.type==='service'&&t.paidGram) DB.cust[cidx].debtGram = Math.max(0,(DB.cust[cidx].debtGram||0)-(+t.paidGram||0));
+      if(t.type==='service'&&t.paidGram) DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) + (+t.paidGram||0);
       if(t.type==='buy'&&t.weightBal) DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) + (+t.weightBal||0);
       if(t.type==='sell'&&t.weightBal) DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) - (+t.weightBal||0);
+      if(t.type==='payment'){
+        DB.cust[cidx].debtRial = (DB.cust[cidx].debtRial||0) - (+t.paid||0);
+        DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) + (+t.paidGram||0);
+      }
+      if(t.type==='return'){
+        const orig = t.refTx ? DB.tx.find(o=>o.id===t.refTx) : null;
+        const retAmount = +t.total||0;
+        const retW = +t.w||0;
+        if(orig){
+          const isSell = orig.type==='sell', isBuy = orig.type==='buy';
+          if(isSell) DB.cust[cidx].debtRial = (DB.cust[cidx].debtRial||0) - retAmount;
+          if(isBuy) DB.cust[cidx].debtRial = (DB.cust[cidx].debtRial||0) + retAmount;
+          if(retW && orig.weightBal){
+            const origW = +orig.w||0;
+            const ratio = origW>0 ? Math.min(1, retW/origW) : 1;
+            const wbalPortion = (+orig.weightBal||0)*ratio;
+            if(isBuy) DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) - wbalPortion;
+            if(isSell) DB.cust[cidx].debtGram = (DB.cust[cidx].debtGram||0) + wbalPortion;
+          }
+        }
+      }
     } else {
-      const debtGram = t.type==='buy'?(+t.weightBal||0):(t.type==='sell'?-(+t.weightBal||0):0);
+      const debtGram = t.type==='buy'?(+t.weightBal||0):(t.type==='sell'?-(+t.weightBal||0):(t.type==='service'||t.type==='payment')?(+t.paidGram||0):0);
       DB.cust.push({id:Date.now(), name:t.cust, phone:t.phone||'', txCount:1, last:today(), debtRial:+t.balance||0, debtGram});
     }
   }
@@ -2208,12 +2331,14 @@ function submitPay(){
   if(!rial&&!gram){alert('مبلغ یا گرم وارد کنید');return;}
   const idx=DB.cust.findIndex(x=>x.name===c.name);
   if(idx>=0){
-    // ریالی: مثبت = بدهکار مشتری، منفی = بستانکار مشتری (امانت نزد فروشگاه)
-    // پرداخت ریالی یعنی مشتری پول به فروشگاه داده → همیشه از بدهکاری‌اش کم می‌شه (بدون توجه به علامت فعلی)
-    DB.cust[idx].debtRial = (DB.cust[idx].debtRial||0) - rial;
-    // گرمی: مثبت = طلبکار مشتری (طلا نزد فروشگاه)، منفی = بدهکار مشتری — جهتش برعکس ریاله
-    // پرداخت طلا یعنی مشتری طلا به فروشگاه داده → همیشه به طلب مشتری اضافه می‌شه (بدون توجه به علامت فعلی)
-    DB.cust[idx].debtGram = (DB.cust[idx].debtGram||0) + gram;
+    // ریالی: مثبت = بدهکار مشتری (ما بستانکاریم)، منفی = بستانکار مشتری (ما بدهکاریم)
+    // پرداخت یعنی پول از مشتری به ما رسید → مانده رو به سمت صفر می‌بندیم
+    const dRial = (DB.cust[idx].debtRial||0);
+    DB.cust[idx].debtRial = dRial > 0 ? dRial - rial : dRial + rial;
+    // گرمی: مثبت = طلبکار مشتری (ما طلا owe داریم به مشتری)، منفی = بدهکار مشتری
+    // پرداخت طلا یعنی طلا از مشتری به ما رسید → مانده رو به سمت صفر می‌بندیم
+    const dGram = (DB.cust[idx].debtGram||0);
+    DB.cust[idx].debtGram = dGram > 0 ? dGram - gram : dGram + gram;
   }
   if(bankAccountId&&rial>0){
     const baIdx=(DB.bankAccounts||[]).findIndex(a=>a.id===bankAccountId);
@@ -2359,7 +2484,8 @@ function importBackup(file){
       const data=JSON.parse(e.target.result);
       if(!data.db||!data.db.tx){alert('فایل معتبر نیست');return;}
       if(!confirm(`بازیابی از فایل ${data.date||''}؟\n${data.db.tx.length} تراکنش\nداده‌های فعلی پاک میشه`))return;
-      DB={tx:data.db.tx||[],inv:data.db.inv||[],cust:data.db.cust||[],products:data.db.products||[]};
+      DB={tx:data.db.tx||[],inv:data.db.inv||[],cust:data.db.cust||[],products:data.db.products||[],
+        coinInv:data.db.coinInv||[],accessoryCatalog:data.db.accessoryCatalog||[],bankAccounts:data.db.bankAccounts||[]};
       save();alert('بازیابی موفق ✅');closeModal();TAB='dashboard';showTab();
     }catch(err){alert('خطا: '+err.message);}
   };r.readAsText(file);
