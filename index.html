@@ -154,7 +154,8 @@ label{color:#777;font-size:12px;margin-bottom:4px;display:block}
       <div class="pr"><span style="color:#666">ارزش طلا</span><span id="pc-gv" style="color:#eee;font-weight:600"></span></div>
       <div id="pc-wpv-rows">
         <div class="pr"><span style="color:#666">اجرت ساخت</span><span id="pc-w" style="color:#a78bfa;font-weight:600"></span></div>
-        <div class="pr"><span style="color:#666">سود فروشنده</span><span id="pc-p" style="color:#60a5fa;font-weight:600"></span></div>
+        <div class="pr"><span style="color:#666">سود روی فاکتور</span><span id="pc-p" style="color:#60a5fa;font-weight:600"></span></div>
+        <div class="pr"><span style="color:#666">سود فروشگاه با اختلاف اجرت</span><span id="pc-shop-profit" style="color:#4ade80;font-weight:600"></span></div>
         <div class="pr"><span style="color:#666">مالیات</span><span id="pc-v" style="color:#fb923c;font-weight:600"></span></div>
       </div>
       <div id="pc-acc-row" style="display:none" class="pr"><span style="color:#666">🔗 متعلقات</span><span id="pc-acc" style="color:#f0abfc;font-weight:600"></span></div>
@@ -347,15 +348,17 @@ function calcP(){
   const ppg=roundToman(FORM.ppg),weight=roundWeight(FORM.weight);
   const gv=roundToman(ppg*weight*(karat/18));
   // همه مبالغ فاکتور به نزدیک‌ترین تومان گرد می‌شوند.
-  if(FORM.type==='buy')return{gv,w:0,p:0,v:0,total:gv,wageDiff:0};
+  if(FORM.type==='buy')return{gv,w:0,p:0,markupProfit:0,v:0,total:gv,wageDiff:0};
   const w=roundToman(gv*(+FORM.wp||0)/100);
   const markupProfit=roundToman((gv+w)*(+FORM.pp||0)/100);
   const wageDiff=(FORM.type==='sell'&&FORM.buyWp!==''&&FORM.buyWp!=null)
     ?roundToman(gv*((+FORM.wp||0)-(+FORM.buyWp||0))/100)
     :0;
+  // اختلاف اجرت خرید و فروش فقط سود داخلی فروشگاه است؛ به مبلغ فاکتور اضافه نمی‌شود.
   const p=markupProfit+wageDiff;
   const v=roundToman((w+markupProfit)*(+FORM.vp||0)/100);
-  return{gv,w,p,v,total:gv+w+p+v,wageDiff};
+  const total=roundToman(gv+w+markupProfit+v);
+  return{gv,w,p,markupProfit,v,total,wageDiff};
 }
 function liveCalc(){
   if(FORM.type==='service'){_('price-box').style.display='none';return;}
@@ -366,7 +369,8 @@ function liveCalc(){
   const s=(id,v)=>{const el=_(id);if(el)el.textContent=v;};
   const wpvRows=_('pc-wpv-rows');
   if(wpvRows) wpvRows.style.display = FORM.type==='buy' ? 'none' : '';
-  s('pc-gv',fmt(c.gv));s('pc-w',fmt(c.w));s('pc-p',fmt(c.p));s('pc-v',fmt(c.v));
+  const shopProfit=c.p+(FORM.type==='sell'?(FORM.accessories||[]).reduce((sum,item)=>sum+accessoryProfit(item),0):0);
+  s('pc-gv',fmt(c.gv));s('pc-w',fmt(c.w));s('pc-p',fmt(c.markupProfit));s('pc-shop-profit',fmt(shopProfit));s('pc-v',fmt(c.v));
   const accRow=_('pc-acc-row');
   if(accRow){
     if(accTotal>0){accRow.style.display='flex';s('pc-acc',fmt(accTotal));}
@@ -600,7 +604,7 @@ function submitTx(){
   const tx={id:nextTxId(),date:today(),type:FORM.type,ledgerVersion:2,item:FORM.item,itemCode:FORM.itemCode,
     w:isWeightTx?transactionWeight:FORM.weight,karat:FORM.karat,ppg:FORM.ppg===''?'':roundToman(FORM.ppg),cust:FORM.cust,custId:customer?.id||null,phone:FORM.phone,
     note:FORM.note,wp:FORM.wp,pp:FORM.pp,vp:FORM.vp,buyWp:FORM.buyWp,
-    gv:c?c.gv:0,wage:c?c.w:0,profit:(c?c.p:0)+accProfit,vat:c?c.v:0,
+    gv:c?c.gv:0,wage:c?c.w:0,markupProfit:c?c.markupProfit:0,profit:(c?c.p:0)+accProfit,vat:c?c.v:0,
     total,paid,balance:bal,sfee:FORM.type==='service'?serviceFee:FORM.sfee,paidGram:FORM.type==='service'?transactionPaidGram:FORM.paidGram,
     paidWeight:isWeightTx?paidWeight:'',weightBal,
     accessories: accList, accTotal, accProfit,
@@ -1560,7 +1564,7 @@ function txCardH(t){
     ${t.type==='sell'||t.type==='buy'?`<div class="mini">
       <div class="mc"><div style="color:#555;font-size:9px">ارزش طلا</div><div style="color:#eee;font-size:11px">${fmt(t.gv)}</div></div>
       <div class="mc"><div style="color:#555;font-size:9px">اجرت</div><div style="color:#a78bfa;font-size:11px">${fmt(t.wage)}</div></div>
-      <div class="mc"><div style="color:#555;font-size:9px">سود</div><div style="color:#60a5fa;font-size:11px">${fmt(t.profit)}</div></div>
+      <div class="mc"><div style="color:#555;font-size:9px">سود فروشگاه</div><div style="color:#60a5fa;font-size:11px">${fmt(t.profit)}</div></div>
       <div class="mc"><div style="color:#555;font-size:9px">مانده</div><div style="color:#f87171;font-size:11px">${fmt(t.balance)}</div></div>
     </div>`:''}
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
@@ -2401,9 +2405,9 @@ function saveEditedTx(txId){
     const accTotal=roundToman(accList.reduce((s,a)=>s+(+a.price||0),0));
     const accProfit=accList.reduce((sum,a)=>sum+accessoryProfit(a),0);
     const profit=markupProfit+wageDiff+accProfit;
-    const total=roundToman(gv+wage+markupProfit+wageDiff+vat+accTotal),weightBal=roundWeight(weight-paidWeight);
+    const total=roundToman(gv+wage+markupProfit+vat+accTotal),weightBal=roundWeight(weight-paidWeight);
     if(![gv,wage,profit,vat,accTotal,accProfit,total,total-paid,weightBal].every(Number.isFinite)){alert('مقادیر محاسبه‌شده خارج از محدوده معتبر هستند.');return;}
-    updated={...updated,gv,wage,profit,vat,total,paid,balance:total-paid,paidWeight,weightBal,accessories:accList,accTotal,accProfit};
+    updated={...updated,gv,wage,markupProfit,profit,vat,total,paid,balance:total-paid,paidWeight,weightBal,accessories:accList,accTotal,accProfit};
   } else if(oldTx.type==='service'){
     const rawFee=Number(newSfee??0),fee=roundToman(rawFee),rawPaid=Number(newPaid??0),paid=roundToman(rawPaid),rawPaidGram=Number(newPaidGram??0),paidGram=roundWeight(rawPaidGram);
     if(![rawFee,fee,rawPaid,paid,rawPaidGram,paidGram].every(Number.isFinite)||fee<0||paid<0||rawPaidGram<0||paidGram<0){
@@ -2660,6 +2664,7 @@ function importBackup(file){
 function printTx(id){
   const t=DB.tx.find(x=>x.id==id);
   if(!t)return;
+  const invoiceProfit=t.markupProfit!=null?Number(t.markupProfit):(t.type==='sell'?roundToman(((+t.gv||0)+(+t.wage||0))*(+t.pp||0)/100):(+t.profit||0));
   const w=window.open('','_blank','width=400,height=600');
   if(!w){alert('برای چاپ، اجازه بازشدن پنجره را در مرورگر فعال کنید.');return;}
   w.document.write(`<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8">
@@ -2680,7 +2685,7 @@ function printTx(id){
   ${t.ppg?`<div class="row"><span class="label">قیمت هر گرم:</span><span class="val">${(+t.ppg).toLocaleString('fa-IR')} ت</span></div>`:''}
   ${t.gv?`<div class="row"><span class="label">ارزش طلا:</span><span class="val">${(+t.gv).toLocaleString('fa-IR')} ت</span></div>`:''}
   ${t.wage?`<div class="row"><span class="label">اجرت (${escapeHtml(t.wp)}%):</span><span class="val">${(+t.wage).toLocaleString('fa-IR')} ت</span></div>`:''}
-  ${t.profit?`<div class="row"><span class="label">سود (${escapeHtml(t.pp)}%):</span><span class="val">${(+t.profit).toLocaleString('fa-IR')} ت</span></div>`:''}
+  ${invoiceProfit?`<div class="row"><span class="label">سود فروش (${escapeHtml(t.pp)}%):</span><span class="val">${invoiceProfit.toLocaleString('fa-IR')} ت</span></div>`:''}
   ${t.vat?`<div class="row"><span class="label">مالیات (${escapeHtml(t.vp)}%):</span><span class="val">${(+t.vat).toLocaleString('fa-IR')} ت</span></div>`:''}
   ${t.sfee?`<div class="row"><span class="label">هزینه خدمت:</span><span class="val">${(+t.sfee).toLocaleString('fa-IR')} ت</span></div>`:''}
   ${(t.accessories&&t.accessories.length)?t.accessories.map(a=>`<div class="row"><span class="label">🔗 ${escapeHtml(a.name||'متعلقات')}:</span><span class="val">${(+a.price||0).toLocaleString('fa-IR')} ت</span></div>`).join(''):''}
@@ -2748,14 +2753,15 @@ function csvCell(value,numeric=false){
   return '"'+text.replace(/"/g,'""')+'"';
 }
 function exportCSV(){
-  const headers=['تاریخ','نوع','کالا','کد','گرم','عیار','قیمت هر گرم','ارزش طلا','اجرت','سود','مالیات','قیمت نهایی','پرداخت/بازپرداخت','مانده','مشتری','تلفن','یادداشت','تعداد','نوع سکه','مبلغ حواله/هزینه','جهت جریان وجه','حساب بانکی','شخص ثالث','مرجع','جزئیات معاوضه','دسته هزینه'];
+  const headers=['تاریخ','نوع','کالا','کد','گرم','عیار','قیمت هر گرم','ارزش طلا','اجرت فروش','سود روی فاکتور','سود فروشگاه','مالیات','قیمت نهایی','پرداخت/بازپرداخت','مانده','مشتری','تلفن','یادداشت','تعداد','نوع سکه','مبلغ حواله/هزینه','جهت جریان وجه','حساب بانکی','شخص ثالث','مرجع','جزئیات معاوضه','دسته هزینه'];
   const h=headers.map(x=>csvCell(x)).join(',')+'\r\n';
   const rows=DB.tx.map(t=>{
     const accountId=t.accountId??t.bankAccountId;
     const account=(DB.bankAccounts||[]).find(a=>a.id==accountId)?.name||'';
     const swapDetails=t.type==='swap'?JSON.stringify({mode:t.swapMode,give:t.giveDetail,get:t.getDetail,giveValue:t.giveVal,getValue:t.getVal,difference:t.diff,cashSettled:t.cashSettled}):'';
-    const values=[t.date,typeLabelFa(t),t.item,t.itemCode,t.w,t.karat,t.ppg,t.gv,t.wage,t.profit,t.vat,t.total,t.paid,t.balance,t.cust,t.phone,t.note,t.qty,t.coinType?(COIN_TYPES[t.coinType]||t.coinType):'',t.amount,t.direction==='in'?'واریز':t.direction==='out'?'برداشت':t.cashDirection==='in'?'ورودی':t.cashDirection==='out'?'خروجی':'',account,t.thirdPartyName,t.refTx,swapDetails,t.category||''];
-    const numericColumns=new Set([4,5,6,7,8,9,10,11,12,13,17,19,23]);
+    const invoiceProfit=t.markupProfit!=null?Number(t.markupProfit):(t.type==='sell'?roundToman(((+t.gv||0)+(+t.wage||0))*(+t.pp||0)/100):0);
+    const values=[t.date,typeLabelFa(t),t.item,t.itemCode,t.w,t.karat,t.ppg,t.gv,t.wage,invoiceProfit,t.profit,t.vat,t.total,t.paid,t.balance,t.cust,t.phone,t.note,t.qty,t.coinType?(COIN_TYPES[t.coinType]||t.coinType):'',t.amount,t.direction==='in'?'واریز':t.direction==='out'?'برداشت':t.cashDirection==='in'?'ورودی':t.cashDirection==='out'?'خروجی':'',account,t.thirdPartyName,t.refTx,swapDetails,t.category||''];
+    const numericColumns=new Set([4,5,6,7,8,9,10,11,12,13,14,18,20,24]);
     return values.map((value,index)=>csvCell(value,numericColumns.has(index))).join(',');
   }).join('\r\n');
   const url=URL.createObjectURL(new Blob(['\uFEFF'+h+rows],{type:'text/csv;charset=utf-8;'}));
